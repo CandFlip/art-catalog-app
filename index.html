@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111827">
+  <title>Art Scanner</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <script>
+    window.Module = { onRuntimeInitialized: () => window.dispatchEvent(new Event('opencv-ready')) };
+  </script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://docs.opencv.org/4.9.0/opencv.js" async></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <style>
+    :root { color-scheme: light; }
+    body { -webkit-tap-highlight-color: transparent; }
+    .progress-tile {
+      background:
+        linear-gradient(#fff, #fff) padding-box,
+        conic-gradient(var(--ring-color) calc(var(--progress) * 1%), #e5e7eb 0) border-box;
+      border: 5px solid transparent;
+    }
+    .corner-point {
+      width: 32px; height: 32px; transform: translate(-50%, -50%);
+      touch-action: none; cursor: grab;
+    }
+    .corner-point:active { cursor: grabbing; }
+    .line-shadow { filter: drop-shadow(0 1px 2px rgba(0,0,0,.45)); }
+  </style>
+</head>
+<body class="min-h-screen bg-stone-50 text-slate-950">
+  <header class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
+    <div class="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3">
+      <div>
+        <h1 class="text-lg font-semibold leading-tight">Art Scanner</h1>
+        <p id="statusText" class="text-xs text-slate-500">Готов к работе</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="settingsBtn" class="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50">Настройки</button>
+        <button id="installBtn" class="hidden rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700">Установить</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="mx-auto grid max-w-7xl gap-5 px-4 py-5 lg:grid-cols-[360px_1fr]">
+    <section class="space-y-4">
+      <div class="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+        <div class="grid grid-cols-2 gap-3">
+          <label class="flex cursor-pointer flex-col items-center justify-center rounded-md border border-dashed border-slate-300 px-3 py-4 text-center text-sm font-medium hover:bg-slate-50">
+            <span>Фото картины</span>
+            <span class="mt-1 text-xs font-normal text-slate-500">камера / файл</span>
+            <input id="artInput" class="sr-only" type="file" accept="image/*" capture="environment">
+          </label>
+          <label class="flex cursor-pointer flex-col items-center justify-center rounded-md border border-dashed border-slate-300 px-3 py-4 text-center text-sm font-medium hover:bg-slate-50">
+            <span>Фото бирки</span>
+            <span class="mt-1 text-xs font-normal text-slate-500">OCR по-русски</span>
+            <input id="labelInput" class="sr-only" type="file" accept="image/*" capture="environment">
+          </label>
+        </div>
+        <div class="mt-3 flex gap-2">
+          <button id="newDraftBtn" class="flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50">Новая запись</button>
+          <button id="saveDraftBtn" class="flex-1 rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-700">Сохранить</button>
+        </div>
+      </div>
+
+      <div class="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+        <div class="mb-3 flex items-center justify-between">
+          <h2 class="text-sm font-semibold">Архив</h2>
+          <button id="clearDoneBtn" class="text-xs font-medium text-slate-500 hover:text-slate-900">очистить завершенные</button>
+        </div>
+        <div id="tileGrid" class="grid grid-cols-2 gap-3"></div>
+      </div>
+    </section>
+
+    <section class="space-y-4">
+      <div class="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-sm font-semibold">Выравнивание картины</h2>
+          <div class="flex gap-2">
+            <button id="autoCornersBtn" class="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium hover:bg-slate-50">Автоуглы</button>
+            <button id="warpBtn" class="rounded-md bg-amber-500 px-3 py-2 text-sm font-medium text-slate-950 hover:bg-amber-400">Исправить перспективу</button>
+          </div>
+        </div>
+        <div id="editorWrap" class="relative min-h-[280px] overflow-hidden rounded-md bg-slate-100">
+          <canvas id="artCanvas" class="block max-h-[70vh] w-full object-contain"></canvas>
+          <svg id="cornerSvg" class="pointer-events-none absolute inset-0 h-full w-full line-shadow"></svg>
+          <button data-corner="tl" class="corner-point absolute rounded-full border-2 border-white bg-amber-400 shadow"></button>
+          <button data-corner="tr" class="corner-point absolute rounded-full border-2 border-white bg-amber-400 shadow"></button>
+          <button data-corner="br" class="corner-point absolute rounded-full border-2 border-white bg-amber-400 shadow"></button>
+          <button data-corner="bl" class="corner-point absolute rounded-full border-2 border-white bg-amber-400 shadow"></button>
+          <div id="emptyEditor" class="absolute inset-0 flex items-center justify-center px-6 text-center text-sm text-slate-500">Добавьте фото картины, затем подвиньте четыре маркера по углам полотна.</div>
+        </div>
+      </div>
+
+      <div class="grid gap-4 xl:grid-cols-[1fr_360px]">
+        <div class="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+          <div class="mb-3 flex items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold">Данные карточки</h2>
+            <button id="ocrBtn" class="rounded-md bg-sky-600 px-3 py-2 text-sm font-medium text-white hover:bg-sky-500">Распознать бирку</button>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <label class="text-sm">Название
+              <input id="titleField" class="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" autocomplete="off">
+            </label>
+            <label class="text-sm">Автор
+              <input id="authorField" class="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" autocomplete="off" value="АнаБерес">
+            </label>
+            <label class="text-sm">Материал
+              <input id="materialField" class="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" autocomplete="off">
+            </label>
+            <label class="text-sm">Размер
+              <input id="sizeField" class="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" autocomplete="off">
+            </label>
+            <label class="text-sm">Год
+              <input id="yearField" class="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" autocomplete="off">
+            </label>
+            <label class="text-sm">Серия / коллекция
+              <input id="seriesField" class="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" autocomplete="off">
+            </label>
+          </div>
+          <div class="mt-3">
+            <div class="mb-2 flex items-center justify-between">
+              <span class="text-sm font-medium">Дополнительные поля</span>
+              <button id="addFieldBtn" class="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-50">Добавить</button>
+            </div>
+            <div id="extraFields" class="space-y-2"></div>
+          </div>
+          <label class="mt-3 block text-sm">Распознанный текст
+            <textarea id="ocrText" class="mt-1 h-28 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"></textarea>
+          </label>
+        </div>
+
+        <div class="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+          <h2 class="mb-3 text-sm font-semibold">Финальный архив</h2>
+          <div class="space-y-3 text-sm">
+            <div class="rounded-md bg-slate-50 p-3">
+              <div class="text-xs uppercase tracking-wide text-slate-500">Имя файла</div>
+              <div id="fileNamePreview" class="mt-1 break-words font-medium">-</div>
+            </div>
+            <button id="uploadBtn" class="w-full rounded-md bg-emerald-600 px-3 py-3 font-medium text-white hover:bg-emerald-500">Загрузить на Яндекс.Диск</button>
+            <div id="uploadProgress" class="h-2 overflow-hidden rounded-full bg-slate-200">
+              <div class="h-full w-0 bg-emerald-500 transition-all"></div>
+            </div>
+            <p class="text-xs text-slate-500">Токен Яндекс.Диска задается в настройках и хранится только на этом устройстве.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="settingsDialog" class="w-[min(560px,calc(100vw-32px))] rounded-lg p-0 shadow-xl">
+    <form method="dialog" class="border-b border-slate-200 px-4 py-3">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold">Настройки</h2>
+        <button class="rounded-md px-2 py-1 text-slate-500 hover:bg-slate-100">Закрыть</button>
+      </div>
+    </form>
+    <div class="space-y-3 p-4">
+      <label class="block text-sm">OAuth-токен Яндекс.Диска
+        <input id="yandexTokenField" type="password" class="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" autocomplete="off">
+      </label>
+      <label class="block text-sm">Папка на Яндекс.Диске
+        <input id="remotePathField" class="mt-1 w-full rounded-md border border-slate-300 px-3 py-2" value="/Art Scanner">
+      </label>
+      <button id="saveSettingsBtn" class="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white">Сохранить настройки</button>
+    </div>
+  </dialog>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const fields = {
+      title: $('titleField'), author: $('authorField'), material: $('materialField'),
+      size: $('sizeField'), year: $('yearField'), series: $('seriesField'), ocrText: $('ocrText')
+    };
+    const state = {
+      activeId: null, drafts: [], artDataUrl: '', warpedDataUrl: '', labelDataUrl: '',
+      corners: { tl:{x:.08,y:.08}, tr:{x:.92,y:.08}, br:{x:.92,y:.92}, bl:{x:.08,y:.92} },
+      extra: []
+    };
+    const storageKey = 'art-scanner-drafts-v1';
+    const settingsKey = 'art-scanner-settings-v1';
+    let deferredInstall = null;
+
+    const setStatus = (text) => { $('statusText').textContent = text; };
+    const sanitize = (value) => (value || '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim();
+    const titleCase = (s) => (s || '').toLocaleLowerCase('ru-RU').replace(/(^|[.!?]\s+)([а-яёa-z])/g, (_, p, c) => p + c.toLocaleUpperCase('ru-RU'));
+    const loadJSON = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
+    const saveJSON = (key, value) => localStorage.setItem(key, JSON.stringify(value));
+
+    function currentRecord() {
+      return {
+        id: state.activeId || crypto.randomUUID(),
+        artDataUrl: state.artDataUrl,
+        warpedDataUrl: state.warpedDataUrl,
+        labelDataUrl: state.labelDataUrl,
+        corners: state.corners,
+        extra: state.extra,
+        title: fields.title.value.trim(),
+        author: fields.author.value.trim(),
+        material: fields.material.value.trim(),
+        size: fields.size.value.trim(),
+        year: fields.year.value.trim(),
+        series: fields.series.value.trim(),
+        ocrText: fields.ocrText.value.trim(),
+        updatedAt: new Date().toISOString()
+      };
+    }
+
+    function completion(record = currentRecord()) {
+      const checks = ['warpedDataUrl', 'title', 'author', 'material', 'size', 'year'];
+      return Math.round(checks.filter((k) => !!record[k]).length / checks.length * 100);
+    }
+
+    function fileName(record = currentRecord()) {
+      const parts = [record.title, record.author, record.series, record.material, record.size, record.year && `${record.year} год`]
+        .filter(Boolean).map(sanitize);
+      return (parts.join(' - ') || 'Картина') + '.png';
+    }
+
+    function refreshFileName() { $('fileNamePreview').textContent = fileName(); }
+
+    function renderExtraFields() {
+      $('extraFields').innerHTML = '';
+      state.extra.forEach((row, index) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'grid grid-cols-[1fr_1fr_auto] gap-2';
+        wrap.innerHTML = `
+          <input class="rounded-md border border-slate-300 px-3 py-2 text-sm" placeholder="Поле" value="${row.key || ''}">
+          <input class="rounded-md border border-slate-300 px-3 py-2 text-sm" placeholder="Значение" value="${row.value || ''}">
+          <button class="rounded-md border border-slate-300 px-3 py-2 text-sm hover:bg-slate-50" type="button">×</button>`;
+        const [key, value, remove] = wrap.querySelectorAll('input,button');
+        key.addEventListener('input', () => { state.extra[index].key = key.value; saveActiveDraft(); });
+        value.addEventListener('input', () => { state.extra[index].value = value.value; saveActiveDraft(); });
+        remove.addEventListener('click', () => { state.extra.splice(index, 1); renderExtraFields(); saveActiveDraft(); });
+        $('extraFields').appendChild(wrap);
+      });
+    }
+
+    function renderTiles() {
+      $('tileGrid').innerHTML = '';
+      state.drafts.sort((a,b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      state.drafts.forEach((draft) => {
+        const pct = completion(draft);
+        const tile = document.createElement('button');
+        tile.className = 'progress-tile rounded-lg p-2 text-left shadow-sm';
+        tile.style.setProperty('--progress', pct);
+        tile.style.setProperty('--ring-color', pct === 100 ? '#22c55e' : '#f59e0b');
+        tile.innerHTML = `
+          <div class="aspect-square overflow-hidden rounded-md bg-slate-100">
+            ${draft.warpedDataUrl || draft.artDataUrl ? `<img src="${draft.warpedDataUrl || draft.artDataUrl}" class="h-full w-full object-cover">` : ''}
+          </div>
+          <div class="mt-2 truncate text-xs font-semibold">${draft.title || 'Без названия'}</div>
+          <div class="text-[11px] text-slate-500">${pct}%</div>`;
+        tile.addEventListener('click', () => loadDraft(draft.id));
+        $('tileGrid').appendChild(tile);
+      });
+    }
+
+    function drawArt(dataUrl) {
+      const canvas = $('artCanvas'), ctx = canvas.getContext('2d');
+      if (!dataUrl) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        $('emptyEditor').classList.remove('hidden');
+        updateCornerOverlay();
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
+        ctx.drawImage(img, 0, 0);
+        $('emptyEditor').classList.add('hidden');
+        updateCornerOverlay();
+      };
+      img.src = dataUrl;
+    }
+
+    function canvasDisplayMetrics() {
+      const canvas = $('artCanvas');
+      const rect = canvas.getBoundingClientRect();
+      return { rect, scaleX: rect.width / canvas.width, scaleY: rect.height / canvas.height };
+    }
+
+    function updateCornerOverlay() {
+      const wrap = $('editorWrap').getBoundingClientRect();
+      const canvas = $('artCanvas'), crect = canvas.getBoundingClientRect();
+      const pts = ['tl','tr','br','bl'].map(k => ({
+        k, x: crect.left - wrap.left + state.corners[k].x * crect.width,
+        y: crect.top - wrap.top + state.corners[k].y * crect.height
+      }));
+      document.querySelectorAll('[data-corner]').forEach((btn) => {
+        const p = pts.find(p => p.k === btn.dataset.corner);
+        btn.style.left = `${p.x}px`; btn.style.top = `${p.y}px`;
+        btn.classList.toggle('hidden', !state.artDataUrl);
+      });
+      $('cornerSvg').innerHTML = state.artDataUrl ? `<polygon points="${pts.map(p => `${p.x},${p.y}`).join(' ')}" fill="rgba(245,158,11,.12)" stroke="#f59e0b" stroke-width="3"/>` : '';
+    }
+
+    function attachCornerDrag() {
+      document.querySelectorAll('[data-corner]').forEach((btn) => {
+        btn.addEventListener('pointerdown', (event) => {
+          btn.setPointerCapture(event.pointerId);
+          const move = (ev) => {
+            const { rect } = canvasDisplayMetrics();
+            const x = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+            const y = Math.min(1, Math.max(0, (ev.clientY - rect.top) / rect.height));
+            state.corners[btn.dataset.corner] = { x, y };
+            updateCornerOverlay();
+          };
+          const up = () => {
+            btn.removeEventListener('pointermove', move);
+            btn.removeEventListener('pointerup', up);
+            saveActiveDraft();
+          };
+          btn.addEventListener('pointermove', move);
+          btn.addEventListener('pointerup', up);
+        });
+      });
+    }
+
+    function fileToDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function imageDataUrlToCanvas(dataUrl) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          const c = document.createElement('canvas');
+          c.width = img.naturalWidth; c.height = img.naturalHeight;
+          c.getContext('2d').drawImage(img, 0, 0);
+          resolve(c);
+        };
+        img.src = dataUrl;
+      });
+    }
+
+    function autoCorners() {
+      state.corners = { tl:{x:.04,y:.04}, tr:{x:.96,y:.04}, br:{x:.96,y:.96}, bl:{x:.04,y:.96} };
+      updateCornerOverlay();
+      saveActiveDraft();
+    }
+
+    async function warpPerspective() {
+      if (!state.artDataUrl) return setStatus('Нет фото картины');
+      if (!window.cv || !cv.imread) return setStatus('OpenCV еще загружается');
+      setStatus('Исправляю перспективу...');
+      const canvas = $('artCanvas');
+      const src = cv.imread(canvas);
+      const pts = ['tl','tr','br','bl'].map(k => ({ x: state.corners[k].x * canvas.width, y: state.corners[k].y * canvas.height }));
+      const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
+      const width = Math.max(dist(pts[0], pts[1]), dist(pts[3], pts[2]));
+      const height = Math.max(dist(pts[0], pts[3]), dist(pts[1], pts[2]));
+      const srcTri = cv.matFromArray(4, 1, cv.CV_32FC2, [pts[0].x,pts[0].y, pts[1].x,pts[1].y, pts[2].x,pts[2].y, pts[3].x,pts[3].y]);
+      const dstTri = cv.matFromArray(4, 1, cv.CV_32FC2, [0,0, width,0, width,height, 0,height]);
+      const M = cv.getPerspectiveTransform(srcTri, dstTri);
+      const dst = new cv.Mat();
+      cv.warpPerspective(src, dst, M, new cv.Size(Math.round(width), Math.round(height)), cv.INTER_CUBIC, cv.BORDER_REPLICATE);
+      canvas.width = Math.round(width); canvas.height = Math.round(height);
+      cv.imshow(canvas, dst);
+      state.warpedDataUrl = canvas.toDataURL('image/png');
+      state.artDataUrl = state.warpedDataUrl;
+      autoCorners();
+      src.delete(); dst.delete(); M.delete(); srcTri.delete(); dstTri.delete();
+      setStatus('Перспектива исправлена');
+      saveActiveDraft();
+    }
+
+    function parseOcr(text) {
+      const lines = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const size = text.match(/(\d{2,3})\s*[*xх×]\s*(\d{2,3})/i);
+      const year = text.match(/\b(20\d{2})\b/);
+      const materialLine = lines.find(l => /холст|масло|акрил|темпера|бумага|картон/i.test(l));
+      const authorLine = lines.find(l => /ана|берес|берест/i.test(l));
+      const titleLine = lines.find(l =>
+        !/холст|масло|акрил|темпера|бумага|картон|год|\d{2,3}\s*[*xх×]\s*\d{2,3}|ана|берес/i.test(l) &&
+        /[А-ЯЁA-Z]{3}/.test(l)
+      ) || lines[Math.min(1, lines.length - 1)] || '';
+      if (titleLine) fields.title.value = titleCase(titleLine.replace(/[.。]+$/,''));
+      if (authorLine) fields.author.value = authorLine.replace(/[^\p{L}\s.,-]/gu, '').trim() || fields.author.value;
+      if (materialLine) {
+        const material = materialLine.replace(/\b20\d{2}\b.*$/,'').replace(size?.[0] || '', '').replace(/[,.;\s]+$/,'').trim();
+        fields.material.value = material || fields.material.value;
+      }
+      if (size) fields.size.value = `${size[1]}x${size[2]}`;
+      if (year) fields.year.value = year[1];
+      refreshFileName();
+    }
+
+    async function runOcr() {
+      if (!state.labelDataUrl) return setStatus('Нет фото бирки');
+      if (!window.Tesseract) return setStatus('Tesseract еще загружается');
+      setStatus('Распознаю бирку...');
+      const result = await Tesseract.recognize(state.labelDataUrl, 'rus+eng', {
+        logger: (m) => {
+          if (m.status) setStatus(`${m.status}${m.progress ? ` ${Math.round(m.progress * 100)}%` : ''}`);
+        }
+      });
+      fields.ocrText.value = result.data.text.trim();
+      parseOcr(fields.ocrText.value);
+      setStatus('OCR завершен');
+      saveActiveDraft();
+    }
+
+    function loadDraft(id) {
+      const draft = state.drafts.find(d => d.id === id);
+      if (!draft) return;
+      state.activeId = draft.id;
+      state.artDataUrl = draft.artDataUrl || '';
+      state.warpedDataUrl = draft.warpedDataUrl || '';
+      state.labelDataUrl = draft.labelDataUrl || '';
+      state.corners = draft.corners || state.corners;
+      state.extra = draft.extra || [];
+      Object.entries(fields).forEach(([key, input]) => input.value = draft[key] || (key === 'author' ? 'АнаБерес' : ''));
+      renderExtraFields();
+      drawArt(state.artDataUrl);
+      refreshFileName();
+      setStatus('Черновик открыт');
+    }
+
+    function saveActiveDraft() {
+      const record = currentRecord();
+      state.activeId = record.id;
+      const idx = state.drafts.findIndex(d => d.id === record.id);
+      if (idx >= 0) state.drafts[idx] = record; else state.drafts.unshift(record);
+      saveJSON(storageKey, state.drafts);
+      renderTiles();
+      refreshFileName();
+    }
+
+    function newDraft() {
+      state.activeId = crypto.randomUUID();
+      state.artDataUrl = ''; state.warpedDataUrl = ''; state.labelDataUrl = '';
+      state.corners = { tl:{x:.08,y:.08}, tr:{x:.92,y:.08}, br:{x:.92,y:.92}, bl:{x:.08,y:.92} };
+      state.extra = [];
+      Object.entries(fields).forEach(([key, input]) => input.value = key === 'author' ? 'АнаБерес' : '');
+      renderExtraFields(); drawArt(''); refreshFileName();
+    }
+
+    function dataUrlToBlob(dataUrl) {
+      const [meta, data] = dataUrl.split(',');
+      const mime = meta.match(/:(.*?);/)[1];
+      const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+      return new Blob([bytes], { type: mime });
+    }
+
+    async function mkcol(path, token) {
+      const res = await fetch('https://webdav.yandex.ru' + encodeURI(path), { method: 'MKCOL', headers: { Authorization: `OAuth ${token}` } });
+      if (![201, 405, 409].includes(res.status)) throw new Error(`MKCOL ${path}: ${res.status}`);
+    }
+
+    async function ensureRemoteDir(path, token) {
+      const parts = path.split('/').filter(Boolean);
+      let current = '';
+      for (const part of parts) { current += '/' + part; await mkcol(current, token); }
+    }
+
+    async function uploadToYandex() {
+      const settings = loadJSON(settingsKey, {});
+      const token = settings.yandexToken;
+      const remotePath = settings.remotePath || '/Art Scanner';
+      const dataUrl = state.warpedDataUrl || state.artDataUrl;
+      if (!token) return setStatus('Укажите токен Яндекс.Диска в настройках');
+      if (!dataUrl) return setStatus('Нет готового изображения');
+      saveActiveDraft();
+      setStatus('Готовлю загрузку...');
+      await ensureRemoteDir(remotePath, token);
+      const blob = dataUrlToBlob(dataUrl);
+      const url = 'https://webdav.yandex.ru' + encodeURI(remotePath.replace(/\/$/, '') + '/' + fileName());
+      const progress = $('uploadProgress').firstElementChild;
+      progress.style.width = '35%';
+      const res = await fetch(url, { method: 'PUT', headers: { Authorization: `OAuth ${token}`, 'Content-Type': 'image/png' }, body: blob });
+      if (!res.ok && res.status !== 201 && res.status !== 204) throw new Error(`Yandex upload failed: ${res.status}`);
+      progress.style.width = '100%';
+      setStatus('Загружено на Яндекс.Диск');
+      saveActiveDraft();
+    }
+
+    function loadSettings() {
+      const settings = loadJSON(settingsKey, {});
+      $('yandexTokenField').value = settings.yandexToken || '';
+      $('remotePathField').value = settings.remotePath || '/Art Scanner';
+    }
+
+    function saveSettings() {
+      saveJSON(settingsKey, { yandexToken: $('yandexTokenField').value.trim(), remotePath: $('remotePathField').value.trim() || '/Art Scanner' });
+      $('settingsDialog').close();
+      setStatus('Настройки сохранены');
+    }
+
+    function bindEvents() {
+      $('artInput').addEventListener('change', async (e) => {
+        const file = e.target.files[0]; if (!file) return;
+        state.artDataUrl = await fileToDataUrl(file); state.warpedDataUrl = '';
+        autoCorners(); drawArt(state.artDataUrl); saveActiveDraft();
+      });
+      $('labelInput').addEventListener('change', async (e) => {
+        const file = e.target.files[0]; if (!file) return;
+        state.labelDataUrl = await fileToDataUrl(file); saveActiveDraft(); setStatus('Фото бирки добавлено');
+      });
+      $('warpBtn').addEventListener('click', () => warpPerspective().catch(err => setStatus(err.message)));
+      $('autoCornersBtn').addEventListener('click', autoCorners);
+      $('ocrBtn').addEventListener('click', () => runOcr().catch(err => setStatus(err.message)));
+      $('uploadBtn').addEventListener('click', () => uploadToYandex().catch(err => setStatus(err.message)));
+      $('newDraftBtn').addEventListener('click', newDraft);
+      $('saveDraftBtn').addEventListener('click', () => { saveActiveDraft(); setStatus('Черновик сохранен'); });
+      $('addFieldBtn').addEventListener('click', () => { state.extra.push({ key:'', value:'' }); renderExtraFields(); saveActiveDraft(); });
+      $('settingsBtn').addEventListener('click', () => { loadSettings(); $('settingsDialog').showModal(); });
+      $('saveSettingsBtn').addEventListener('click', saveSettings);
+      $('clearDoneBtn').addEventListener('click', () => {
+        state.drafts = state.drafts.filter(d => completion(d) < 100);
+        saveJSON(storageKey, state.drafts); renderTiles();
+      });
+      Object.values(fields).forEach(input => input.addEventListener('input', saveActiveDraft));
+      window.addEventListener('resize', updateCornerOverlay);
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault(); deferredInstall = e; $('installBtn').classList.remove('hidden');
+      });
+      $('installBtn').addEventListener('click', async () => {
+        if (!deferredInstall) return;
+        deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null;
+      });
+    }
+
+    function init() {
+      state.drafts = loadJSON(storageKey, []);
+      bindEvents(); attachCornerDrag(); renderTiles(); renderExtraFields(); refreshFileName();
+      if (state.drafts[0]) loadDraft(state.drafts[0].id); else newDraft();
+      window.addEventListener('opencv-ready', () => setStatus('OpenCV готов'));
+      if (window.cv && cv.imread) setStatus('OpenCV готов');
+      if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
+    }
+
+    init();
+  </script>
+</body>
+</html>
